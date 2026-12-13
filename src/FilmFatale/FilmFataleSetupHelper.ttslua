@@ -11,20 +11,20 @@ local TokenSpawnTrackerApi            = require("tokens/TokenSpawnTrackerApi")
 
 local ACT1_GUID = "0d20cc"
 
+local setupRunning = false
+local setupCompleted = false
+local helperStep
+local chaosBagState, setupColor
+
 function onLoad(saveData)
-  self.createButton({
-    label          = "Interlude:\nTake Two",
-    click_function = "setup",
-    function_owner = self,
-    position       = { 0, 0.11, 0 },
-    height         = 1520,
-    width          = 3250,
-    scale          = { x = 0.25, y = 0.25, z = 0.25 },
-    font_size      = 650
-  })
+  buttonCreation()
+
   -- allow setup restart
   if saveData and saveData ~= "" then
     local loadedData = JSON.decode(saveData)
+    chaosBagState    = loadedData.chaosBagState
+    setupCompleted   = loadedData.setupCompleted
+    helperStep   = loadedData.helperStep
     if loadedData.setupColor then
       self.script_state = ""
       if Player[loadedData.setupColor].seated then
@@ -32,6 +32,44 @@ function onLoad(saveData)
       end
     end
   end
+end
+
+function buttonCreation()
+  local buttonParameters = {
+    label          = "Set Up",
+    click_function = "setup",
+    function_owner = self,
+    position       = { 0, 0.11, 0 },
+    height         = 1520,
+    width          = 3250,
+    scale          = { x = 0.25, y = 0.25, z = 0.25 },
+    font_size      = 650
+  }
+  if helperStep == "Act 1" then
+    buttonParameters.label          = "Interlude:\nTake Two"
+    buttonParameters.click_function = "interlude"
+    buttonParameters.height         = 1520
+  elseif helperStep == "Act 2" then
+    buttonParameters.label          = "Restore\nChaos Bag"
+    buttonParameters.click_function = "restoreChaosBag"
+    buttonParameters.height         = 1900
+  elseif helperStep == "Act 3" then
+    buttonParameters.label          = "Restore\nChaos Bag"
+    buttonParameters.click_function = "restoreChaosBag"
+    buttonParameters.height         = 1900
+  end
+
+  self.clearButtons()
+  self.createButton(buttonParameters)
+end
+
+function updateSave()
+  return JSON.encode({
+    chaosBagState  = chaosBagState,
+    setupCompleted = setupCompleted,
+    helperStep = helperStep,
+    setupColor = setupColor
+  })
 end
 
 function setup(_, playerColor)
@@ -48,6 +86,45 @@ function setup(_, playerColor)
   setupRunning = true
 
   local function setupCoroutine()
+    -- Ask for difficulty
+    local difficulty = CoroutineLib.showOptionsDialogAndWait(
+      playerColor,
+      "Choose Difficulty:",
+      { "Standard", "Hard" },
+      "Standard"
+    )
+
+    -- Ask for investigator count
+    local investigatorCount = tonumber(CoroutineLib.showOptionsDialogAndWait(
+      playerColor,
+      "Choose Investigator Count:",
+      { 1, 2, 3, 4 },
+      PlayAreaApi.getInvestigatorCount()
+    ))
+    PlayAreaApi.setInvestigatorCount(investigatorCount)
+
+    -- Handle chaos bag setup
+    chaosBagState = ChaosBagApi.getChaosBagState()
+    updateSave()
+
+    tokenData = {
+      Standard = { token = { 'p1', '0', '0', 'm1', 'm1', 'm1', 'm2', 'm2', 'm3', 'm4', 'skull', 'skull', 'red', 'blue' } },
+      Hard     = { token = { '0', '0', 'm1', 'm1', 'm1', 'm2', 'm3', 'm4', 'm6', 'skull', 'skull', 'red', 'blue' } }
+    }
+    Global.call("setChaosBagState", tokenData[difficulty].token)
+    CoroutineLib.yieldSeconds(0.25)
+    broadcastToAll("Set chaos bag to " .. difficulty .. " difficulty level.", "White")
+    broadcastToAll("Setup completed.", "Green")
+    setupCompleted = true
+    helperStep = "Act 1"
+    updateSave()
+    buttonCreation()
+  end
+  CoroutineLib.start(setupCoroutine)
+end
+
+function interlude(_, playerColor)
+  local function interludeCoroutine()
      -- remove clues from players
     local masterClueCounter = GUIDReferenceApi.getObjectByOwnerAndType("Mythos", "MasterClueCounter")
     if masterClueCounter ~= nil then
@@ -208,9 +285,11 @@ function setup(_, playerColor)
       ChaosBagApi.setChaosBagState(tokenList, true)
       broadcastToAll("Added new tokens to the chaos bag.", "White")
     end
-
+    helperStep = "Act 2"
+    updateSave()
+    buttonCreation()
   end
-  CoroutineLib.start(setupCoroutine)
+  CoroutineLib.start(interludeCoroutine)
 end
 
 function checkPropStatus()
@@ -256,4 +335,12 @@ function checkPropStatus()
   else
     return "Accursed Cape"
   end
+end
+
+function restoreChaosBag()
+  ChaosBagApi.setChaosBagState(chaosBagState, true)
+  broadcastToAll("Chaos Bag restored.", "Green")
+
+  local trash = GUIDReferenceApi.getObjectByOwnerAndType("Mythos", "Trash")
+  trash.putObject(self)
 end
