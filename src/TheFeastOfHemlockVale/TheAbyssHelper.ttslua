@@ -1,5 +1,5 @@
+local DeckImporterApi      = require("deckbuilder/DeckImporterApi")
 local DeckLib              = require("util/DeckLib")
-local GUIDReferenceApi     = require("core/GUIDReferenceApi")
 local MythosAreaApi        = require("mythos/MythosAreaApi")
 local PlayAreaApi          = require("playarea/PlayAreaApi")
 local PlayermatApi         = require("playermat/PlayermatApi")
@@ -17,7 +17,6 @@ function onLoad()
   self.max_typed_number = 99
 end
 
---- ### TTS Event to trigger object movement
 function onCollisionEnter(collisionInfo)
   -- flag to catch multiple calls
   if colliding then return end
@@ -51,7 +50,6 @@ function onCollisionEnter(collisionInfo)
   end
 end
 
---- ### TTS Event typed number for drawing
 function onNumberTyped(playerColor, number)
   if number > 0 then
     drawFromAbyss(Player[playerColor], number)
@@ -74,11 +72,12 @@ function drawFromAbyss(player, number)
   end
 
   local matColor = PlayermatApi.getMatColor(player.color)
-  local pos = PlayermatApi.getEncounterCardDrawPosition(matColor, false)
-  local rot = PlayermatApi.returnRotation(matColor)
+  local pos      = PlayermatApi.getEncounterCardDrawPosition(matColor, false)
+  local rot      = PlayermatApi.returnRotation(matColor)
+  local spawnPos = bag.getPosition() + Vector(0, 1, 0)
 
   for i = 1, math.min(number, bagCount) do
-    DeckLib.placeOrMergeIntoDeck(bag.takeObject({ index = 0 }), Vector(pos), rot)
+    DeckLib.placeOrMergeIntoDeck(bag.takeObject({ index = 0, position = spawnPos }), pos, rot)
   end
 end
 
@@ -114,12 +113,15 @@ function finalizeAbyss()
   -- get count of investigators
   local investigatorCardCount = 0
   for _, obj in pairs(topBag.getObjects()) do
-    if isInvestigator(obj) then investigatorCardCount = investigatorCardCount + 1 end
+    if isInvestigator(obj) then
+      investigatorCardCount = investigatorCardCount + 1
+    end
   end
 
   -- make sure there is one investigator / player
-  if investigatorCardCount ~= PlayAreaApi.getInvestigatorCount() then
-    local msg = investigatorCardCount .. "/" .. PlayAreaApi.getInvestigatorCount() .. " Investigators currently in bag."
+  local targetCount = PlayAreaApi.getInvestigatorCount()
+  if investigatorCardCount ~= targetCount then
+    local msg = investigatorCardCount .. "/" .. targetCount .. " Investigators currently in bag."
     broadcastToAll("Add each player's Investigator card to Top Setup before proceeding.\n" .. msg, "Yellow")
     return
   end
@@ -155,7 +157,7 @@ function splitAbyss()
 
   -- check Abyss deck for player cards and investigators
   local investigatorIndexes = {} -- keep track of investigator cards to move
-  local playerCardCount = 0
+  local playerCardCount     = 0
   for _, objectData in pairs(bag.getObjects()) do
     if isInvestigator(objectData) then
       table.insert(investigatorIndexes, objectData.index)
@@ -192,8 +194,9 @@ function splitAbyss()
   end
 
   -- make sure 5 cards/player and exit if not
-  if playerCardCount ~= (PlayAreaApi.getInvestigatorCount() * 5) then
-    local msg = playerCardCount .. "/" .. (PlayAreaApi.getInvestigatorCount() * 5) .. " cards currently in bag."
+  local targetCount = PlayAreaApi.getInvestigatorCount() * 5
+  if playerCardCount ~= targetCount then
+    local msg = playerCardCount .. "/" .. targetCount .. " cards currently in bag."
     broadcastToAll("Add 5 cards/player to the Abyss before proceeding.\n" .. msg, "Yellow")
     return
   end
@@ -208,10 +211,11 @@ function splitAbyss()
   -- move cards to appropriate bag
   bottomBag.call("setReadOnly", false)
   for i = 1, bagCount do
+    local obj = bag.takeObject({ smooth = false })
     if i <= half then
-      bottomBag.putObject(bag.takeObject({ smooth = false }))
+      bottomBag.putObject(obj)
     else
-      topBag.putObject(bag.takeObject({ smooth = false }))
+      topBag.putObject(obj)
     end
   end
   bottomBag.call("setReadOnly", true)
@@ -222,47 +226,8 @@ function splitAbyss()
   setupEnableNavigation()
 end
 
---- ### adds a tag to all cards of each player
-function tagPlayerCards()
-  local count = 0
-  for matColor, _ in pairs(GUIDReferenceApi.getObjectsByType("Playermat")) do
-    -- collection of objects to tag
-    local objsToTag = {}
-
-    -- collect player hand
-    for _, obj in pairs(Player[matColor].getHandObjects()) do
-      table.insert(objsToTag, obj)
-    end
-
-    -- collect player mat area
-    for _, obj in ipairs(PlayermatApi.searchAroundPlayermat(matColor)) do
-      table.insert(objsToTag, obj)
-    end
-
-    -- tag collected objects
-    for _, obj in pairs(objsToTag) do
-      local tagString = "_" .. matColor
-      if obj.type == "Card" then
-        obj.addTag(tagString)
-        count = count + 1
-      elseif obj.type == "Deck" or obj.type == "Bag" then
-        local data = obj.getData()
-        for _, cardData in ipairs(data.ContainedObjects or {}) do
-          cardData.Tags = cardData.Tags or {}
-          table.insert(cardData.Tags, tagString)
-          count = count + 1
-        end
-        obj.destruct()
-        spawnObjectData({ data = data })
-      end
-    end
-  end
-
-  if count > 0 then
-    printToAll("Tagged " .. count .. " cards with playermat color!", "Green")
-  else
-    printToAll("No cards found to tag!", "Orange")
-  end
+function markPlayerCards()
+  DeckImporterApi.markPlayerCards()
 
   -- update setup section
   self.UI.setAttribute("tagRow", "active", false)
@@ -304,12 +269,13 @@ end
 ---@param bagType bagTypes
 ---@return tts__Object|nil
 function getBag(bagType)
-  --set search offset
-  local offset = { x = -1, y = 0, z = 3 } --Setup Top bag
-  if bagType == "bottom" then offset.z = 4.12 end
-  if bagType == "abyss" then offset = { x = 1, y = 0, z = 0 } end
+  local offset = { x = -1, y = 0, z = 3 } -- Setup Top bag
+  if bagType == "bottom" then
+    offset.z = 4.12
+  elseif bagType == "abyss" then
+    offset = { x = 1, y = 0, z = 0 }
+  end
 
-  local bag
   for _, obj in ipairs(SearchLib.atPosition(self.positionToWorld(offset))) do
     if obj.type == "Bag" then
       return obj
@@ -325,66 +291,48 @@ end
 ---@param bagType bagTypes # *!!! only works for setup bags !!!*
 ---@return tts__Object|nil
 function getBagFromSetAside(bagType)
-  local setAside = getSetAside()
+  local setAside = MythosAreaApi.getSetAsideChest()
   if setAside == nil then return nil end
 
   -- position/rotation for after pulling from set-aside bag
   local rot = { x = 0, y = 270, z = 0 }
-  local pos = { x = -17.21556, y = 1.59125, z = 10.29001 } -- Setup Top Bag
-  if bagType == "bottom" then pos.x = pos.x - 2.2125 end
+  local pos = { x = -17.22, y = 1.59, z = 10.29 } -- Setup Top Bag
+  if bagType == "bottom" then pos.x = pos.x - 2.22 end
 
   local bag
   for _, obj in ipairs(setAside.getObjects()) do
     if obj.name == bagTypesPretty[bagType] then
       bag = setAside.takeObject({
-        guid = obj.guid,
+        guid     = obj.guid,
         position = pos,
         rotation = rot,
-        smooth = false
+        smooth   = false
       })
+      break
     end
   end
 
-  if bag ~= nil then
-    return bag
-  else
+  if not bag then
     printToAll("Couldn't find " .. bagTypesPretty[bagType] .. "!", "Orange")
-    return nil
   end
+
+  return bag
 end
 
----### get Set-aside chest (bag)
-function getSetAside()
-  local chest = MythosAreaApi.getSetAsideChest()
-
-  if chest then return chest end
-
-  -- can't continue if we don't have a set-aside bag
-  broadcastToAll("AbyssHelper Setup Error: Can't find Set-aside chest.", "Red")
-  return nil
-end
-
---- ### use tags to check if card is an Investigator
 function isInvestigator(objectData)
-  if objectData.tags ~= nil then
-    for _, tag in pairs(objectData.tags) do
-      if tag == "Investigator" then return true end
-    end
+  for _, tag in ipairs(objectData.tags or {}) do
+    if tag == "Investigator" then return true end
   end
   return false
 end
 
---- ### use tags to check if card is a Player Card
 function isPlayerCard(objectData)
-  if objectData.tags ~= nil then
-    for _, tag in pairs(objectData.tags) do
-      if tag == "PlayerCard" then return true end
-    end
+  for _, tag in ipairs(objectData.tags or {}) do
+    if tag == "PlayerCard" then return true end
   end
   return false
 end
 
---- ### updates the visibility of the help text
 function updateHelpVisibility()
   local visibility = ""
   for playerColor, _ in pairs(helpVisibleToPlayers) do
@@ -461,7 +409,7 @@ function setupToggleSetup()
     self.UI.setAttribute("showAbyssSetupButton", "text", "Hide Abyss Setup")
   else
     self.UI.setAttribute("showAbyssSetupButton", "text", "Show Abyss Setup")
-    local setAside = getSetAside()
+    local setAside = MythosAreaApi.getSetAsideChest()
     if setAside ~= nil then
       setAside.putObject(topBag)
       setAside.putObject(bottomBag)
