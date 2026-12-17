@@ -1,0 +1,83 @@
+local DeckImporterApi = require("deckbuilder/DeckImporterApi")
+local DeckLib         = require("util/DeckLib")
+local HelperLib       = require("HelperLib")
+local Zones           = require("playermat/Zones")
+
+local lastprocessedCard
+
+function onLoad()
+  self.UI.setXmlTable({
+    {
+      tag = "Button",
+      attributes = {
+        onClick        = "markPlayerCards",
+        position       = "0 -150 -6",
+        rotation       = "0 0 180",
+        scale          = "0.1 0.1 1",
+        color          = "#ffffffdd",
+        outline        = "#000000dd",
+        outlineSize    = "25 25",
+        shadow         = "#000000dd",
+        shadowDistance = "35 -35",
+        width          = 2500,
+        height         = 800,
+        fontSize       = 270,
+        text           = "Mark Player Cards"
+      }
+    },
+    {
+      tag = "Panel",
+      attributes = {
+        position       = "0 150 -6",
+        rotation       = "0 0 180",
+        scale          = "0.1 0.1 1",
+        color          = "#ffffff45",
+        outline        = "#000000dd",
+        outlineSize    = "25 25",
+        shadow         = "#000000dd",
+        shadowDistance = "35 -35",
+        width          = 2500,
+        height         = 1000,
+        padding        = 40
+      },
+      children = {
+        {
+          tag = "Text",
+          attributes = {
+            fontSize = 200,
+            text     = "Place Swarm Cards Here To Return To Bottom Of Owner's Deck"
+          }
+        }
+      }
+    }
+  })
+end
+
+function markPlayerCards()
+  DeckImporterApi.markPlayerCards()
+end
+
+function onCollisionEnter(collisionInfo)
+  local obj = collisionInfo.collision_object
+  if obj.type ~= "Card" or obj == lastprocessedCard then return end
+  lastprocessedCard = obj
+
+  Wait.time(function()
+    if not lastProcessedCard or lastProcessedCard == obj then
+      lastProcessedCard = nil
+    end
+  end, 0.25)
+
+  local matColor = HelperLib.getMatColorFromMemo(obj)
+  if matColor then
+    placeCardBelowPlayerDeck(obj, matColor)
+  else
+    broadcastToAll("Can't determine owner for this card.")
+  end
+end
+
+function placeCardBelowPlayerDeck(card, matColor)
+  local pos = Zones.getZonePosition(matColor, "Deck")
+  local rot = Zones.getDefaultCardRotation(matColor, "Deck")
+  DeckLib.placeOrMergeIntoDeck(card, pos, rot, true)
+end

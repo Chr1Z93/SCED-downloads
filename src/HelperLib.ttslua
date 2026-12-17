@@ -1,6 +1,27 @@
 do
-  local HelperLib = {}
-  local SearchLib = require("util/SearchLib")
+  local HelperLib       = {}
+
+  local DeckLib         = require("util/DeckLib")
+  local MythosAreaApi   = require("mythos/MythosAreaApi")
+  local PlayAreaApi     = require("playarea/PlayAreaApi")
+  local PlayermatApi    = require("playermat/PlayermatApi")
+  local SearchLib       = require("util/SearchLib")
+  local TableLib        = require("util/TableLib")
+
+  local OFFSET_X        = 2
+  local OFFSET_Z        = 2
+  local MINI_OFFSET     = {
+    Vector(OFFSET_X, 0, OFFSET_Z),
+    Vector(-OFFSET_X, 0, OFFSET_Z),
+    Vector(-OFFSET_X, 0, -OFFSET_Z),
+    Vector(OFFSET_X, 0, -OFFSET_Z),
+  }
+  local VALID_MATCOLORS = {
+    White  = true,
+    Orange = true,
+    Green  = true,
+    Red    = true
+  }
 
   -- Checks if a card has clues on it
   ---@param card tts__Object Card to check for clues
@@ -11,13 +32,16 @@ do
 
   function HelperLib.getMetadata(objectOrNotes)
     if objectOrNotes == nil then return {} end
+    local rawNotes
     if type(objectOrNotes) == "string" then
-      return JSON.decode(objectOrNotes) or {}
+      rawNotes = objectOrNotes
     elseif type(objectOrNotes) == "table" then
-      return JSON.decode(objectOrNotes["GMNotes"] or objectOrNotes["gm_notes"]) or {}
+      rawNotes = objectOrNotes["GMNotes"] or objectOrNotes["gm_notes"]
     else
-      return JSON.decode(objectOrNotes.getGMNotes()) or {}
+      rawNotes = objectOrNotes.getGMNotes()
     end
+    if rawNotes == nil or rawNotes == "" then return {} end
+    return JSON.decode(rawNotes) or {}
   end
 
   -- Simple method to check if the given point is in a specified area
@@ -42,6 +66,176 @@ do
       end
     end
     return false
+  end
+
+  function HelperLib.moveInvestigatorMinis(grid, name)
+    local shouldMove = {}
+    for _, matColor in ipairs(PlayermatApi.getUsedMatColors()) do
+      local miniId = PlayermatApi.getActiveInvestigatorData(matColor).miniId
+      shouldMove[miniId] = true
+    end
+
+    local movedMiniCount = 0
+    local basePos        = PlayAreaApi.gridToWorld(grid)
+    for _, minicard in ipairs(getObjectsWithTag("MiniCard")) do
+      local md = JSON.decode(minicard.getGMNotes())
+      if md and md.id and shouldMove[md.id] then
+        movedMiniCount = movedMiniCount + 1
+        minicard.setPosition(basePos + MINI_OFFSET[movedMiniCount])
+        shouldMove[md.id] = nil
+      end
+    end
+
+    if movedMiniCount > 0 and name then
+      broadcastToAll(string.format(
+        "Moved %d mini card%s to %s.",
+        movedMiniCount,
+        movedMiniCount == 1 and "" or "s",
+        name
+      ))
+    end
+  end
+
+  function HelperLib.spawnMythosDeckOrCard(objects, name, shuffle)
+    if #objects == 0 then return end
+
+    local position
+    local rotation = MythosAreaApi.getRotation()
+    if name == "Act Deck" then
+      position = MythosAreaApi.getActPosition()
+    elseif name == "Agenda Deck" then
+      position = MythosAreaApi.getAgendaPosition()
+    elseif name == "Encounter Deck" then
+      position = MythosAreaApi.getEncounterDeckPosition()
+      rotation = rotation + Vector(0, 0, 180)
+    else
+      printToAll("Unhandled name for 'spawnMythosDeckOrCard()'!")
+      return
+    end
+
+    if name == "Act Deck" or name == "Agenda Deck" then
+      table.sort(objects, function(a, b) return a.Description > b.Description end)
+    end
+
+    if shuffle then
+      TableLib.shuffle(objects)
+    end
+
+    if #objects == 1 then
+      return DeckLib.spawnCard(objects[1], position, rotation)
+    else
+      local deckdata    = DeckLib.generateDeckData(objects, position, rotation)
+      deckdata.Nickname = name
+      if name == "Encounter Deck" then
+        deckdata.HideWhenFaceDown = true
+      end
+      return spawnObjectData({ data = deckdata })
+    end
+  end
+
+  -- Sorts an object list by configured nickname, metadata ID, or metadata type.
+  -- Higher priority values are sorted first; unmatched objects use priority 500.
+  ---@param objects table Set-aside object data
+  ---@param priority? table Optional priority map
+  function HelperLib.sortObjectList(objects, priority)
+    priority = priority or {}
+
+    local function getPriority(object)
+      local metadata = HelperLib.getMetadata(object)
+      return priority[object.Nickname]
+          or priority[metadata.id]
+          or priority[metadata.type]
+          or 500
+    end
+
+    table.sort(objects, function(a, b)
+      return getPriority(a) > getPriority(b)
+    end)
+  end
+
+  -- Combines objects with matching names, fields, or extractor results into decks in place.
+  ---@param objects table Object data to combine
+  ---@param criteria? string|function an object/metadata field or a key extractor
+  ---@return table: The mutated object list in first-match order
+  function HelperLib.combineObjects(objects, criteria)
+    if criteria == nil or (type(criteria) ~= "string" and type(criteria) ~= "function") then
+      error("combineObjects criteria must be a string or function")
+    end
+
+    local groups      = {}
+    local keysByIndex = {}
+    for index, object in ipairs(objects) do
+      local metadata = HelperLib.getMetadata(object)
+      local key
+      if type(criteria) == "function" then
+        key = criteria(object, metadata)
+      else
+        key = object[criteria] or metadata[criteria]
+      end
+
+      if key ~= nil then
+        keysByIndex[index] = key
+        groups[key]        = groups[key] or {}
+        table.insert(groups[key], object)
+      end
+    end
+
+    local combined  = {}
+    local processed = {}
+    for index, object in ipairs(objects) do
+      local key   = keysByIndex[index]
+      local group = key ~= nil and groups[key] or nil
+      if group == nil or #group == 1 then
+        table.insert(combined, object)
+      elseif not processed[key] then
+        local cardList = {}
+        for _, groupObject in ipairs(group) do
+          if type(groupObject.ContainedObjects) == "table" then
+            for _, cardData in ipairs(groupObject.ContainedObjects) do
+              table.insert(cardList, cardData)
+            end
+          else
+            table.insert(cardList, groupObject)
+          end
+        end
+
+        if #cardList > 1 then
+          local rotation    = Vector(
+            cardList[1].Transform.rotX,
+            cardList[1].Transform.rotY,
+            cardList[1].Transform.rotZ
+          )
+          local deckData    = DeckLib.generateDeckData(cardList, nil, rotation)
+          deckData.Nickname = "Deck: " .. key
+
+          -- use name instead of ID
+          if criteria == "id" then
+            deckData.Nickname = "Deck: " .. cardList[1].Nickname
+          end
+
+          processed[key] = true
+          table.insert(combined, deckData)
+        else
+          for _, groupObject in ipairs(group) do
+            table.insert(combined, groupObject)
+          end
+          processed[key] = true
+        end
+      end
+    end
+
+    for index = #objects, 1, -1 do
+      objects[index] = nil
+    end
+    for _, object in ipairs(combined) do
+      table.insert(objects, object)
+    end
+    return objects
+  end
+
+  function HelperLib.getMatColorFromMemo(card)
+    local memo = card.getMemo()
+    return VALID_MATCOLORS[memo] and memo or nil
   end
 
   return HelperLib

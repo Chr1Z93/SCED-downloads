@@ -12,10 +12,7 @@ import time
 # ==========================================
 
 FORCE_REFRESH = False
-PLAYER_CARD_PATH_1 = Path(r"C:\git\SCED\objects\AdditionalPlayerCards.2cba6b")
-PLAYER_CARD_PATH_2 = Path(r"C:\git\SCED\objects\AllPlayerCards.15bb07")
-ROOT_PATH = Path(r"C:\git\SCED-downloads\decomposed")
-REPORT_PATH = Path(r"C:\git\SCED-downloads\misc\localization_reports")
+
 EXCLUDED_FOLDERS = {
     "language-pack",
     "misc",
@@ -31,8 +28,9 @@ EXCLUDED_FOLDERS = {
     "Cyclopean Foundations",
     "Dark Matter",
     "Darkham Horror",
+    "Jumanji",
     "Night of Vespers",
-    "Rise, Rapture, Rise",
+    "Rise Rapture Rise",
     "The Crown of Egil",
     "The Ghosts of Onigawa",
     "Unofficial Return to The Scarlet Keys",
@@ -49,7 +47,9 @@ EXCLUDED_FOLDERS = {
     "The Grand Oak Hotel",
     "The Symphony of Erich Zann",
     "The Woods of the Black Goat",
+    "Where Theres Smoke Theres Fire",
 }
+
 NOT_ORPHANS = {
     "LatestFAQ",
     "LearnToPlay",
@@ -64,16 +64,25 @@ NOT_ORPHANS = {
     *(f"{60100 + i}" for i in range(500)),  # original Investigator Decks
     *(f"TAR{i:02}" for i in range(22)),  # RtTCU Tarot cards
 }
-# Define prefixes we want to skip
-# EXCLUDED_PREFIXES = ("CB", "CG", "CL", "SB", "SN", "CT", "ES")
 
 # Derived Paths
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+# Repository roots
+SCED_DOWNLOADS_ROOT = SCRIPT_DIR.parent
+SCED_ROOT = SCED_DOWNLOADS_ROOT.parent / "SCED"
+
+# Paths
+PLAYER_CARD_PATH_1 = SCED_ROOT / "objects" / "AdditionalPlayerCards.2cba6b"
+PLAYER_CARD_PATH_2 = SCED_ROOT / "objects" / "AllPlayerCards.15bb07"
+ROOT_PATH = SCED_DOWNLOADS_ROOT / "decomposed"
+REPORT_PATH = SCED_DOWNLOADS_ROOT / "misc" / "localization_reports"
 LP_PATH = ROOT_PATH / "language-pack"
-SCRIPT_DIR = Path(__file__).parent.absolute()
 CACHE_FILE = SCRIPT_DIR / "language-pack-completion-stats_cache.json"
 
 logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
 )
 
 # ==========================================
@@ -437,11 +446,13 @@ if __name__ == "__main__":
     # Find and Group Folders
     all_languages = find_language_folders()
 
-    print("\n" + "=" * 67)
+    all_english_items = 0
+
+    print("\n" + "=" * 64)
     print(
-        f"{'Language':<20} {'Progress':>10} {'Stats':>13} {'Orphans':>10} {'No-ID':>10}"
+        f"{'Language':<20} {'Progress':>10} {'Matches':>10} {'Orphans':>10} {'No-ID':>10}"
     )
-    print("-" * 67)
+    print("-" * 64)
 
     for lang_name, paths in sorted(all_languages.items()):
         # Aggregate IDs from all folders associated with this language
@@ -467,13 +478,13 @@ if __name__ == "__main__":
         overall_pct = (total_found / total_required * 100) if total_required > 0 else 0
 
         # Aligned Console Output
-        # Language: 20, Progress: 10 (8 for num + 2 for ' %'), Stats: 13, Orphans: 10, No-ID: 10
+        # Language: 20, Progress: 10 (8 for num + 2 for ' %'), Matches: 10, Orphans: 10, No-ID: 10
         pct_str = f"{overall_pct:>7.2f} %"
-        stats_str = f"{total_found} / {total_required}"
+        matches_str = f"{total_found}"
         print(
             f"{lang_name:<20} "  # Column 1
             f"{pct_str:>10} "  # Column 2
-            f"{stats_str:>13} "  # Column 3
+            f"{matches_str:>10} "  # Column 3
             f"{len(orphans):>10} "  # Column 4
             f"{len(aggregated_no_ids):>10}"  # Column 5
         )
@@ -488,5 +499,8 @@ if __name__ == "__main__":
             total_required,
         )
 
+        all_english_items = total_required
+
     print("-" * 67)
-    print(f"\nFull reports saved to: {REPORT_PATH}")
+    print(f"\nTotal english items: {all_english_items}")
+    print(f"Full reports saved to: {REPORT_PATH}")
