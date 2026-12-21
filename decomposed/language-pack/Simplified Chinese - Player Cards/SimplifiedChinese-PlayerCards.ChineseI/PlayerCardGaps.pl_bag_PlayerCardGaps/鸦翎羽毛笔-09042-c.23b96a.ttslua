@@ -1,0 +1,124 @@
+-- Customizable Cards: TheRavenQuillUpgradeSheet (Simplified Chinese)
+
+boxSize        = 40
+xInitial       = -0.9409
+xOffset        = 0.08032
+
+inputFontsize  = 26
+
+customizations = {
+  [1] = { textField = { position = { 0.4332, 0.25, -0.8739 }, width = 341 } },
+  [2] = { checkboxes = { posZ = -0.7321, count = 1 } },
+  [3] = { checkboxes = { posZ = -0.5005, count = 1 } },
+  [4] = { checkboxes = { posZ = -0.3689, count = 2 } },
+  [5] = {
+    checkboxes = { posZ = -0.1373, count = 2 },
+    textField  = { position = { -0.5451, 0.25, -0.0474 }, width = 341 },
+    textFields = {
+      { position = { -0.5451, 0.25, -0.0474 }, width = 341 },
+      { position = { 0.2553, 0.25, -0.0474 }, width = 341 }
+    }
+  },
+  [6] = { checkboxes = { posZ = 0.0944, count = 2 } },
+  [7] = { checkboxes = { posZ = 0.4261, count = 3 } },
+  [8] = { checkboxes = { posZ = 0.7579, count = 4 } },
+}
+
+require("playercards/customizable/UpgradeSheetLibrary")
+
+local dualTextValues = {}
+
+local function trimText(s)
+  return (s or ""):gsub("^%s*(.-)%s*$", "%1")
+end
+
+local function splitDualText(str)
+  if str == nil or str == "" then
+    return "", ""
+  end
+  local a, b = str:match("^(.-),%s*(.*)$")
+  if a ~= nil then
+    return trimText(a), trimText(b)
+  end
+  a, b = str:match("^(.-)，%s*(.*)$")
+  if a ~= nil then
+    return trimText(a), trimText(b)
+  end
+  return trimText(str), ""
+end
+
+local function joinDualText(v1, v2)
+  v1 = trimText(v1)
+  v2 = trimText(v2)
+  if v1 == "" and v2 == "" then
+    return ""
+  elseif v2 == "" then
+    return v1
+  elseif v1 == "" then
+    return v2
+  end
+  return v1 .. ", " .. v2
+end
+
+local _origCreateRowTextField = createRowTextField
+function createRowTextField(rowIndex)
+  local rowCfg = customizations[rowIndex]
+  if rowCfg == nil or rowCfg.textFields == nil then
+    return _origCreateRowTextField(rowIndex)
+  end
+
+  dualTextValues[rowIndex] = dualTextValues[rowIndex] or { "", "" }
+  for subIdx, tf in ipairs(rowCfg.textFields) do
+    local funcName = "textbox" .. rowIndex .. "_" .. subIdx
+    local func = function(_, value)
+      dualTextValues[rowIndex] = dualTextValues[rowIndex] or { "", "" }
+      dualTextValues[rowIndex][subIdx] = trimText(value)
+      clickTextbox(rowIndex, joinDualText(dualTextValues[rowIndex][1], dualTextValues[rowIndex][2]))
+    end
+    self.setVar(funcName, func)
+
+    local actualPosition = translatePosition(tf.position[1], tf.position[3])
+    table.insert(xmlTable, {
+      tag = "InputField",
+      attributes = {
+        onEndEdit            = funcName,
+        id                   = rowIndex .. "_" .. subIdx,
+        placeholder          = "Click to type",
+        position             = actualPosition,
+        alignment            = "MiddleLeft",
+        width                = tf.width * 1.04,
+        height               = (inputFontsize + 20),
+        fontSize             = inputFontsize,
+        resizeTextForBestFit = true,
+        fontStyle            = "Bold",
+        rotation             = "0 0 180",
+        scale                = "0.2 0.2 0.2",
+        color                = "#FFFFFF"
+      }
+    })
+  end
+end
+
+local _origWaitForUILoad = waitForUILoad
+function waitForUILoad(id, attribute, value)
+  if attribute == "text" and type(id) == "number" and customizations[id] ~= nil and customizations[id].textFields ~= nil then
+    local v1, v2 = splitDualText(value)
+    dualTextValues[id] = { v1, v2 }
+    _origWaitForUILoad(id .. "_1", "text", v1)
+    _origWaitForUILoad(id .. "_2", "text", v2)
+    return
+  end
+  return _origWaitForUILoad(id, attribute, value)
+end
+
+local _origResetSelections = resetSelections
+function resetSelections()
+  for rowIndex, rowCfg in pairs(customizations) do
+    if rowCfg.textFields ~= nil then
+      dualTextValues[rowIndex] = { "", "" }
+      _origWaitForUILoad(rowIndex .. "_1", "text", "")
+      _origWaitForUILoad(rowIndex .. "_2", "text", "")
+    end
+  end
+  return _origResetSelections()
+end
