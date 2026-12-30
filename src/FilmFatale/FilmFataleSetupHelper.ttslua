@@ -1,20 +1,38 @@
 local ChaosBagApi        = require("chaosbag/ChaosBagApi")
 local CoroutineLib       = require("util/CoroutineLib")
 local DeckLib            = require("util/DeckLib")
+local GlobalApi         = require("Global/GlobalApi")
 local GUIDReferenceApi   = require("core/GUIDReferenceApi")
 local HelperLib          = require("HelperLib")
 local i18nApi            = require("Global/i18nApi")
 local MythosAreaApi      = require("mythos/MythosAreaApi")
 local PlayAreaApi        = require("playarea/PlayAreaApi")
+local PlayermatApi      = require("playermat/PlayermatApi")
 local TableLib           = require("util/TableLib")
+local TokenManagerApi      = require("tokens/TokenManagerApi")
 local TokenSpawnTrackerApi            = require("tokens/TokenSpawnTrackerApi")
+local VictoryDisplayApi = require("mythos/VictoryDisplayApi")
 
 local ACT1_GUID = "0d20cc"
 
 local setupRunning = false
 local setupCompleted = false
 local helperStep
-local chaosBagState, setupColor, act2Version
+local chaosBagState, setupColor, act2Version, reelDeckGUID
+
+local ACT3_POSITIONS      = {
+  ["c45c3e"] = { position = { -23.64, 1.53, 7.65 }, rotation = { 0, 270, 180 } }, -- Jungle Set
+  ["11a0e2"] = { position = { -30.24, 1.53, 0.00 }, rotation = { 0, 270, 180 } }, -- Central Lot
+  ["17753e"] = { position = { -23.64, 1.53, 0.00 }, rotation = { 0, 270, 180 } }, -- Space Set
+  ["9635f8"] = { position = { -23.64, 1.53, -7.65 }, rotation = { 0, 270, 180 } } -- Gothic Set
+}
+
+local ACT3_GUIDS      = {
+  "c45c3e",
+  "11a0e2",
+  "17753e",
+  "9635f8"
+}
 
 function onLoad(saveData)
   buttonCreation()
@@ -26,6 +44,7 @@ function onLoad(saveData)
     setupCompleted   = loadedData.setupCompleted
     helperStep   = loadedData.helperStep
     act2Version   = loadedData.act2Version
+    reelDeckGUID = loadedData.reelDeckGUID
     if loadedData.setupColor then
       self.script_state = ""
       if Player[loadedData.setupColor].seated then
@@ -70,7 +89,8 @@ function updateSave()
     setupCompleted = setupCompleted,
     helperStep = helperStep,
     setupColor = setupColor,
-    act2Version = act2Version
+    act2Version = act2Version,
+    reelDeckGUID = reelDeckGUID
   })
 end
 
@@ -137,9 +157,9 @@ function interlude(_, playerColor)
     local act1Card = getObjectFromGUID(ACT1_GUID)
     trash.putObject(act1Card)
 
-    chest = MythosAreaApi.getSetAsideChest()
+    local chest = MythosAreaApi.getSetAsideChest()
     -- Ask for scenario version
-    local act2Version = checkPropStatus()
+    act2Version = checkPropStatus()
     if act2Version == "need choice" then
       act2Version = CoroutineLib.showOptionsDialogAndWait(
         playerColor, "Choose one Prop to set aside:",
@@ -172,51 +192,8 @@ function interlude(_, playerColor)
       newToken = "cultist"
       propGUID = "aec8ec"
     end
-
-    for locGuid, _ in pairs(PlayAreaApi.getTrackedLocations()) do
-      local obj = getObjectFromGUID(locGuid)
-      local metadata = JSON.decode(obj.getGMNotes()) or {}
-      if metadata.id ~= locationForAct2ID then
-        TokenSpawnTrackerApi.resetTokensSpawned(obj)
-        obj.setRotation(obj.getRotation():setAt("z", 180))
-        chest.putObject(obj)
-      else
-        locationToKeep = obj
-      end
-    end
-
-    CoroutineLib.yieldSeconds(0.5)
-    local bounds = locationToKeep.getBounds()
-
-    -- define the area "near" the central location
-    local bufferAround = 2
-    areaNearCenter = {}
-    areaNearCenter.minX = bounds.center.x - bounds.size.x / 2 - bufferAround
-    areaNearCenter.maxX = bounds.center.x + bounds.size.x / 2 + bufferAround
-    areaNearCenter.minZ = bounds.center.z - bounds.size.z / 2 - bufferAround
-    areaNearCenter.maxZ = bounds.center.z + bounds.size.z / 2 + bufferAround
-
-    local zone = GUIDReferenceApi.getObjectByOwnerAndType("Mythos", "PlayAreaZone")
-  
-    objectsToDelete = {}
-    for _, obj in ipairs(zone.getObjects()) do
-      if not HelperLib.isInArea(obj.getPosition(), areaNearCenter) then -- keep cards that are "at" the location to keep for the next Act
-        if obj.type == "Card" and obj.hasTag("ScenarioCard") then
-          -- move enemies and treacheries to the encounter discard pile
-          if not obj.hasTag("Asset") and not HelperLib.isInArea(obj.getPosition(), areaNearCenter) then
-            broadcastToAll("Discarded " .. obj.getName())
-            CoroutineLib.yieldSeconds(0.2)
-            obj.setPosition(MythosAreaApi.getEncounterDiscardPosition() + Vector(0, 5, 0))
-          end
-        elseif obj.memo == "clueDoom" then -- delete clues and doom tokens
-          table.insert(objectsToDelete, obj)
-        end
-      end
-    end
-
-    for _, token in ipairs(objectsToDelete) do
-      token.destruct()
-    end
+    
+    cleanZone(locationForAct2ID)
 
     -- Replenish clues on location that stays
     HelperLib.replenishLocation(locationToKeep)
@@ -264,6 +241,7 @@ function interlude(_, playerColor)
 
     local reelDeck = extraCardsBag.takeObject({position = {1.30, 1.64, 5.72}, rotation = discardRot})
     reelDeck.setName("Reel Deck")
+    reelDeckGUID = reelDeck.guid
     CoroutineLib.yieldSeconds(0.25)
     extraCardsBag.takeObject({position = {1.30, 1.64, 5.72}, rotation = discardRot})
     CoroutineLib.yieldSeconds(1)
@@ -287,6 +265,13 @@ function interlude(_, playerColor)
       ChaosBagApi.setChaosBagState(tokenList, true)
       broadcastToAll("Added new tokens to the chaos bag.", "White")
     end
+
+    -- add "seals" to the Ruins of the Serpent King
+    if act2Version == "Staff of the Serpent" then
+      local serpentKingLocation = getObjectFromGUID("1151e1")
+      TokenManagerApi.spawnTokenGroup(serpentKingLocation, "resource", 4)
+    end
+
     helperStep = "Act 2"
     updateSave()
     buttonCreation()
@@ -294,7 +279,8 @@ function interlude(_, playerColor)
   CoroutineLib.start(interludeCoroutine)
 end
 
-function act3Setup()
+function act3Setup(_, playerColor)
+  local function act3Coroutine()
     -- Adjust chaos bag
     local tokenList = ChaosBagApi.getChaosBagState()
     table.insert(tokenList, "tablet")
@@ -302,6 +288,36 @@ function act3Setup()
     table.insert(tokenList, "elder")
     ChaosBagApi.setChaosBagState(tokenList, true)
     broadcastToAll("Added new tokens to the chaos bag.", "White")
+
+    if act2Version == "Staff of the Serpent" then
+      -- put each location in the victory display
+      
+      -- remove other locations
+      cleanZone("72010")
+      -- bring back locations from Act 1
+      
+      local chest = MythosAreaApi.getSetAsideChest()
+      for i = 1, 4 do
+        if HelperLib.checkContainerForGuid(chest, ACT3_GUIDS[i]) then
+          local guid = ACT3_GUIDS[i]
+          chest.takeObject({guid = guid, position = ACT3_POSITIONS[guid].position, rotation = ACT3_POSITIONS[guid].rotation })
+        end
+      end
+      -- maybe move Allosaurus to the Central Lot
+      -- shuffle the top 2 cards of the Reel deck into the encounter deck
+      MythosAreaApi.reshuffleEncounterDeck()
+      CoroutineLib.yieldSeconds(1)
+      local reelDeck = getObjectFromGUID(reelDeckGUID)
+      for _ = 1, 2 do
+        reelDeck.takeObject({ position = MythosAreaApi.getEncounterDiscardPosition(), rotation = MythosAreaApi.getRotation():setAt("z", 180)})
+      end
+      CoroutineLib.yieldSeconds(1)
+      MythosAreaApi.reshuffleEncounterDeck(true)
+
+      -- shuffle the discard pile into the encounter deck
+    end
+  end
+  CoroutineLib.start(act3Coroutine)
 end
 
 function checkPropStatus()
@@ -355,4 +371,115 @@ function restoreChaosBag()
 
   local trash = GUIDReferenceApi.getObjectByOwnerAndType("Mythos", "Trash")
   trash.putObject(self)
+end
+
+function cleanZone(locationForAct2ID)
+  local chest = MythosAreaApi.getSetAsideChest()
+  for locGuid, _ in pairs(PlayAreaApi.getTrackedLocations()) do
+    local obj = getObjectFromGUID(locGuid)
+    local metadata = JSON.decode(obj.getGMNotes()) or {}
+    if metadata.id ~= locationForAct2ID then
+      if helperStep == "Act 1" then
+        TokenSpawnTrackerApi.resetTokensSpawned(obj)
+        obj.setRotation(obj.getRotation():setAt("z", 180))
+        chest.putObject(obj)
+      -- put locations without clues and victory points in the victory display, else remove them from the game
+      else
+        local md = HelperLib.getMetadata(obj)
+          if md.locationFront and md.locationFront.victory and not obj.is_face_down and not HelperLib.cardHasClues(obj) then
+            PlayAreaApi.maybeUntrackLocation(obj)
+            VictoryDisplayApi.placeCard(obj)
+            CoroutineLib.yieldSeconds(0.5)
+          else
+            local trash = GUIDReferenceApi.getObjectByOwnerAndType("Mythos", "Trash")
+            trash.putObject(obj)
+          end
+      end
+    else
+      locationToKeep = obj
+    end
+  end
+
+  CoroutineLib.yieldSeconds(0.5)
+  removeEnemiesFromPlay()
+  CoroutineLib.yieldSeconds(0.5)
+  local bounds = locationToKeep.getBounds()
+
+  -- define the area "near" the central location
+  local bufferAround = 2
+  areaNearCenter = {}
+  areaNearCenter.minX = bounds.center.x - bounds.size.x / 2 - bufferAround
+  areaNearCenter.maxX = bounds.center.x + bounds.size.x / 2 + bufferAround
+  areaNearCenter.minZ = bounds.center.z - bounds.size.z / 2 - bufferAround
+  areaNearCenter.maxZ = bounds.center.z + bounds.size.z / 2 + bufferAround
+
+  local zone = GUIDReferenceApi.getObjectByOwnerAndType("Mythos", "PlayAreaZone")
+
+  objectsToDelete = {}
+  for _, obj in ipairs(zone.getObjects()) do
+    if not HelperLib.isInArea(obj.getPosition(), areaNearCenter) then -- keep cards that are "at" the location to keep for the next Act
+      if obj.type == "Card" and obj.hasTag("ScenarioCard") then
+        -- move enemies and treacheries to the encounter discard pile
+        if not obj.hasTag("Asset") and not HelperLib.isInArea(obj.getPosition(), areaNearCenter) then
+          broadcastToAll("Discarded " .. obj.getName())
+          CoroutineLib.yieldSeconds(0.2)
+          obj.setPosition(MythosAreaApi.getEncounterDiscardPosition() + Vector(0, 5, 0))
+        end
+      elseif obj.memo == "clueDoom" then -- delete clues and doom tokens
+        table.insert(objectsToDelete, obj)
+      end
+    end
+  end
+
+  for _, token in ipairs(objectsToDelete) do
+    token.destruct()
+  end
+end
+
+
+function removeEnemiesFromPlay()
+  local zone = GUIDReferenceApi.getObjectByOwnerAndType("Mythos", "PlayAreaZone")
+  local objects = zone.getObjects()
+  for _, obj in ipairs(objects) do
+    if obj.type == "Card" then
+      local md = HelperLib.getMetadata(obj)
+      -- move enemies and treacheries to the encounter discard pile
+      if obj.hasTag("ScenarioCard") then
+        if md.type == "Enemy" and md.id ~= "06150" then
+          GlobalApi.discardObjects(obj, "Mythos")
+          CoroutineLib.yieldSeconds(0.25)
+        end
+      elseif obj.hasTag("PlayerCard") and md.type == "Enemy" then
+        -- move player card enemies to owner's discard pile if known
+        discardPlayerCard(obj)
+      end
+    end
+  end
+
+  -- remove enemies from the threat area
+  for _, matColor in ipairs(PlayermatApi.getUsedMatColors()) do
+    for _, obj in ipairs(PlayermatApi.searchThreatArea("isCard", matColor)) do
+      if not obj.is_face_down then
+        local md = HelperLib.getMetadata(obj)
+        if md.type == "Enemy" and md.id ~= "06150" then
+          if obj.hasTag("ScenarioCard") then
+            GlobalApi.discardObjects(obj, "Mythos")
+            CoroutineLib.yieldSeconds(0.25)
+          elseif obj.hasTag("PlayerCard") then
+            discardPlayerCard(obj)
+          end
+        end
+      end
+    end
+  end
+end
+
+function discardPlayerCard(obj)
+  local matColor = HelperLib.getMatColorFromMemo(obj) or nil
+  if matColor then
+    GlobalApi.discardObjects(obj, matColor)
+    CoroutineLib.yieldSeconds(0.25)
+  else
+    printToAll("Unknown owner - handle manually: " .. obj.getName(), "Orange")
+  end
 end
